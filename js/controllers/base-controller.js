@@ -61,6 +61,22 @@ class BaseController {
   }
 
   /**
+   * Read the usage statistics.
+   * @returns {Promise<Array|null>} Info items, or null when the controller does not provide them
+   */
+  async getStatistics() {
+    return null;
+  }
+
+  /**
+   * Read the info values that change while the controller is in use.
+   * @returns {Promise<Array>} Info items, each with the id of the value it updates
+   */
+  async getLiveInfo() {
+    return [];
+  }
+
+  /**
   * Set input report handler
   * @param {Function} handler Input report handler function
   */

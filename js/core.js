@@ -1,6 +1,6 @@
 'use strict';
 
-import { sleep, float_to_str, dec2hex, dec2hex32, lerp_color, initAnalyticsApi, la } from './utils.js';
+import { sleep, float_to_str, dec2hex, dec2hex32, lerp_color, initAnalyticsApi, la, genCopyString } from './utils.js';
 import { Storage } from './storage.js';
 import { initControllerManager } from './controller-manager.js';
 import ControllerFactory from './controllers/controller-factory.js';
@@ -16,6 +16,8 @@ import {
   quicktest_handle_controller_input
 } from './modals/quick-test-modal.js';
 import { show_calibration_history_modal } from './modals/calibration-history-modal.js';
+import { load_stats, hide_stats } from './stats-tab.js';
+import { init_live_info, start_live_info, stop_live_info } from './live-info.js';
 import { FinetuneHistory } from './finetune-history.js';
 import * as theme from './theme.js'
 
@@ -125,6 +127,11 @@ function gboot() {
     $('#edgeModalDontShowAgain').on('change', function() {
       Storage.edgeModalDontShowAgain.set(this.checked);
     });
+
+    // Keep content clear of the fixed-bottom footer (which can wrap to multiple rows on narrow widths)
+    adjustFooterClearance();
+    init_live_info();
+    window.addEventListener('resize', adjustFooterClearance);
   }
 
   // Since modules are deferred, DOM might already be loaded
@@ -146,6 +153,15 @@ function gboot() {
   $("#aboutdrift").show();
   updateLastConnectedInfo();
   navigator.hid.addEventListener("disconnect", handleDisconnectedDevice);
+}
+
+// Reserve space at the bottom of the page for the fixed-position footer, whose height
+// varies (it wraps to multiple rows on narrow viewports). The scss padding-bottom is a
+// pre-JS fallback; this refines it to the real footer height plus a small margin.
+function adjustFooterClearance() {
+  const footerEl = document.querySelector('footer.fixed-bottom');
+  if (!footerEl) return;
+  document.body.style.paddingBottom = (footerEl.offsetHeight + 24) + 'px';
 }
 
 async function connect() {
@@ -408,6 +424,10 @@ async function continue_connection({data, device}) {
         console.warn('Could not save finetune history:', e);
       }
     }
+
+    // Shows the Stats tab if the controller provides usage statistics
+    await load_stats(controllerInstance);
+    start_live_info(controllerInstance);
   } catch(err) {
     await disconnect();
     throw err;
@@ -419,6 +439,8 @@ async function continue_connection({data, device}) {
 
 async function disconnect() {
   la("disconnect");
+  hide_stats();
+  stop_live_info();
   if(!controller?.isConnected()) {
     controller = null;
     return;
@@ -1192,6 +1214,7 @@ async function handleLanguageChange() {
 
   const { infoItems } = await controller.getDeviceInfo();
   render_info_to_dom(infoItems);
+  await load_stats(controller.currentController);
 }
 
 function handleNvStatusUpdate(nv) {
@@ -1238,11 +1261,13 @@ function render_info_to_dom(infoItems) {
   $("#fwinfo").html("");
   $("#fwinfoextra-hw").html("");
   $("#fwinfoextra-fw").html("");
+  $("#fwinfoextra-battery").html("");
+  $("#fwinfoextra-touchpad").html("");
 
   if (!Array.isArray(infoItems)) return;
 
   // Add new info items
-  infoItems.forEach(({key, value, addInfoIcon, severity, isExtra, cat, copyable}) => {
+  infoItems.forEach(({id, key, value, addInfoIcon, severity, isExtra, cat, copyable}) => {
     if (!key) return;
 
     // Compose value with optional info icon
@@ -1256,11 +1281,15 @@ function render_info_to_dom(infoItems) {
     }
 
     if (isExtra) {
-      appendInfoExtra(key, valueHtml, cat || "hw", copyable ?? false);
+      appendInfoExtra(key, valueHtml, cat || "hw", copyable ?? false, id);
     } else {
       appendInfo(key, valueHtml, cat || "hw", copyable ?? false);
     }
   });
+
+  // These cards are only shown when the controller reports that data
+  for (const card of ["battery", "touchpad"])
+    $("#info-card-" + card).toggle($("#fwinfoextra-" + card).html() !== "");
 }
 
 function copyValueToClipboard(text) {
@@ -1271,19 +1300,9 @@ function copyValueToClipboard(text) {
   });
 }
 
-function genCopyString(value, copyable) {
-  if(!copyable)
-    return '';
-
-  const cleanStringRegex = value.match(/^[A-Za-z0-9_.-]+/);
-  const escapedValue = cleanStringRegex ? cleanStringRegex[0] : "";
-
-  return '&nbsp;<i style="cursor:pointer;" class="fa-regular fa-copy" onclick=\'copyValueToClipboard("' + escapedValue + '")\'></i>';
-}
-
-function appendInfoExtra(key, value, cat, copyable) {
+function appendInfoExtra(key, value, cat, copyable, id) {
   // TODO escape html
-  const s = '<dt class="text-muted col-sm-4 col-md-6 col-xl-5">' + key + '</dt><dd class="col-sm-8 col-md-6 col-xl-7" style="text-align: right;">' + value + genCopyString(value, copyable) + '</dd>';
+  const s = '<dt class="text-muted col-sm-4 col-md-6 col-xl-5">' + key + '</dt><dd class="col-sm-8 col-md-6 col-xl-7" style="text-align: right;"' + (id ? ` data-live="${id}"` : '') + '>' + value + genCopyString(value, copyable) + '</dd>';
   $("#fwinfoextra-" + cat).html($("#fwinfoextra-" + cat).html() + s);
 }
 

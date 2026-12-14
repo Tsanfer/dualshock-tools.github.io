@@ -46,6 +46,208 @@ const DS5_INPUT_CONFIG = {
   touchpadOffset: 32,
 };
 
+// Usage counter block (test device 0x70). Sony's own tool (libFWupdater.dll) reads the same six pages on
+// both models, from update version 0x0453 on a DualSense and 0x0177 on a DualSense Edge, and decodes them
+// with a different layout per model (TelemetryDataDualSense / TelemetryDataDualSenseEdge).
+const DS5_TELEMETRY_MIN_UPDATE_VERSION = 0x0453;
+const DS5_EDGE_TELEMETRY_MIN_UPDATE_VERSION = 0x0177;
+const DS5_TELEMETRY_PAGES = 6;
+
+// Push counters of the standard DualSense layout: 4 bytes each, starting at offset 110
+const DS5_TELEMETRY_BUTTONS = [
+  '↑', '↓', '←', '→', '△', '✕', '□', '○',
+  'L1', 'L2', 'L3', 'R1', 'R2', 'R3',
+  null /* touchpad touch */, null /* touchpad click */,
+  'Options', 'Create', 'PS', 'Mute',
+];
+
+// DualSense Edge layout: push counters start at offset 86 (4 bytes each). L2/R2 are counted per
+// trigger stop and L3/R3 live in the stick module records instead.
+const DS5_EDGE_TELEMETRY_BUTTONS_OFFSET = 86;
+// Stick module records (37 bytes each): current left, current right, then two history slots
+const DS5_EDGE_TELEMETRY_MODULES_OFFSET = 182;
+const DS5_EDGE_TELEMETRY_MODULE_SIZE = 37;
+
+// Word 1 of test command (4,3) behaves like a thermistor read by a 12-bit ADC: it drops when the
+// controller is heated. The circuit is not documented, so this assumes a 10k NTC (beta 3950) to ground
+// with a 10k pull-up: treat the result as an estimate.
+const DS5_NTC_BETA = 3950;
+const DS5_ADC_RANGE = 4096;
+
+function formatTemperature(raw) {
+  if (raw >= DS5_ADC_RANGE)
+    return `? (raw ${raw})`;
+  const kelvin = 1 / (1 / 298.15 + Math.log(raw / (DS5_ADC_RANGE - raw)) / DS5_NTC_BETA);
+  return `${(kelvin - 273.15).toFixed(1)} °C (raw ${raw})`;
+}
+
+// Decode the 8 ID bytes and the 8 FW version bytes of the touchpad. Fields that were not
+// answered, or that are blank (all 0x00 or all 0xFF), are null.
+function decodeTouchpad(id, fw) {
+  const known = (bytes) => bytes.some(b => b !== 0x00) && bytes.some(b => b !== 0xFF);
+  const hasFw = fw !== null && known(fw);
+  return {
+    id: id !== null && known(id) ? buf2hex(id) : null,
+    version: hasFw ? fw.slice(4).join(".") : null,
+    value: hasFw ? buf2hex(fw.slice(0, 4)) : null,
+  };
+}
+
+// Unwritten NVRAM counters read back as 0xFF.. so treat those as zero
+function telemetryU16(view, offset) {
+  const v = view.getUint16(offset, true);
+  return v === 0xFFFF ? 0 : v;
+}
+
+function telemetryU32(view, offset) {
+  const v = view.getUint32(offset, true);
+  return v === 0xFFFFFFFF ? 0 : v;
+}
+
+function telemetryU8(view, offset) {
+  const v = view.getUint8(offset);
+  return v === 0xFF ? 0 : v;
+}
+
+function formatDuration(totalSeconds) {
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const parts = [];
+  if (days) parts.push(`${days}d`);
+  if (days || hours) parts.push(`${hours}h`);
+  if (days || hours || minutes) parts.push(`${minutes}m`);
+  parts.push(`${seconds}s`);
+  return parts.join(' ');
+}
+
+// Fields shared by both layouts (offsets 17..85)
+function telemetryCommonItems(view) {
+  const usage = (key, value) => ({ key, value, cat: "usage" });
+  const error = (key, value) => ({ key, value, cat: "errors" });
+  return [
+    usage(l("Total Active Time"), formatDuration(telemetryU32(view, 21))),
+    usage(l("Total Charging Time"), formatDuration(telemetryU32(view, 25))),
+    usage(l("Haptics Active Time"), formatDuration(telemetryU32(view, 29))),
+    usage(l("Adaptive Trigger Active Time (L / R)"),
+      formatDuration(telemetryU32(view, 33)) + " / " + formatDuration(telemetryU32(view, 37))),
+    usage(l("Telemetry Record Count"), telemetryU32(view, 17)),
+    usage(l("Battery Charge Count"), telemetryU16(view, 41)),
+    usage(l("Full Charge Count"), telemetryU16(view, 60)),
+    usage(l("Charger Connect Count"), telemetryU16(view, 55)),
+    usage(l("USB Connections"), telemetryU16(view, 66)),
+    usage(l("USB SDP Detect Count"), telemetryU16(view, 43)),
+    usage(l("USB CDP Detect Count"), telemetryU16(view, 45)),
+    usage(l("USB DCP Detect Count"), telemetryU16(view, 47)),
+    usage(l("USB Type-C 1.5A Detect Count"), telemetryU16(view, 49)),
+    usage(l("USB Type-C 3.0A Detect Count"), telemetryU16(view, 51)),
+    usage(l("USB Unknown Detect Count"), telemetryU16(view, 53)),
+    usage(l("Bluetooth Connections"), telemetryU16(view, 68)),
+    usage(l("Bluetooth Connect Timeouts"), telemetryU16(view, 70)),
+    usage(l("Headset Detect Count"), telemetryU16(view, 62)),
+    usage(l("Headphone Detect Count"), telemetryU16(view, 64)),
+    error(l("Battery Charge Voltage Errors"), telemetryU8(view, 57)),
+    error(l("Battery Charge Temperature Errors"), telemetryU8(view, 58)),
+    error(l("Battery Charge PMIC Errors"), telemetryU8(view, 59)),
+    error(l("Sub-CPU Startup Errors"), telemetryU16(view, 72)),
+    error(l("Auth Challenge Count"), telemetryU32(view, 74)),
+    error(l("Auth Success Count"), telemetryU32(view, 78)),
+    error(l("Auth Fail Count"), telemetryU32(view, 82)),
+  ];
+}
+
+function telemetryToInfoItems(view) {
+  const usage = (key, value) => ({ key, value, cat: "usage" });
+  const press = (key, value) => ({ key, value, cat: "presses" });
+  const items = [
+    ...telemetryCommonItems(view),
+    usage(l("Left Stick Round Trips (X / Y)"), telemetryU32(view, 86) + " / " + telemetryU32(view, 92)),
+    usage(l("Right Stick Round Trips (X / Y)"), telemetryU32(view, 98) + " / " + telemetryU32(view, 104)),
+    usage(l("Left Stick Range (X / Y)"), telemetryU16(view, 90) + " / " + telemetryU16(view, 96)),
+    usage(l("Right Stick Range (X / Y)"), telemetryU16(view, 102) + " / " + telemetryU16(view, 108)),
+    press(l("TP Touches"), telemetryU32(view, 110 + 14 * 4)),
+    press(l("TP Clicks"), telemetryU32(view, 110 + 15 * 4)),
+  ];
+  DS5_TELEMETRY_BUTTONS.forEach((name, i) => {
+    if (name)
+      items.push(press(name, telemetryU32(view, 110 + i * 4)));
+  });
+  return items;
+}
+
+// Serial numbers are 17 ASCII bytes, padded with 0x00 (or 0xFF when never written)
+function telemetrySerial(view, offset) {
+  let s = "";
+  for (let i = 0; i < 17; i++) {
+    const c = view.getUint8(offset + i);
+    if (c === 0x00 || c === 0xFF) break;
+    s += String.fromCharCode(c);
+  }
+  return s;
+}
+
+function edgeTelemetryModule(view, index) {
+  const o = DS5_EDGE_TELEMETRY_MODULES_OFFSET + index * DS5_EDGE_TELEMETRY_MODULE_SIZE;
+  return {
+    serial: telemetrySerial(view, o),
+    roundTrips: telemetryU32(view, o + 17) + " / " + telemetryU32(view, o + 23),
+    range: telemetryU16(view, o + 21) + " / " + telemetryU16(view, o + 27),
+    stickPresses: telemetryU32(view, o + 29),
+    fnPresses: telemetryU32(view, o + 33),
+  };
+}
+
+function edgeTelemetryToInfoItems(view) {
+  const usage = (key, value, copyable) => ({ key, value, cat: "usage", copyable });
+  const press = (key, value) => ({ key, value, cat: "presses" });
+  const counter = (i) => telemetryU32(view, DS5_EDGE_TELEMETRY_BUTTONS_OFFSET + i * 4);
+  const stops = [l("Short"), l("Middle"), l("Full")];
+
+  const left = edgeTelemetryModule(view, 0);
+  const right = edgeTelemetryModule(view, 1);
+  const items = [
+    ...telemetryCommonItems(view),
+    usage(l("Left Stick Round Trips (X / Y)"), left.roundTrips),
+    usage(l("Right Stick Round Trips (X / Y)"), right.roundTrips),
+    usage(l("Left Stick Range (X / Y)"), left.range),
+    usage(l("Right Stick Range (X / Y)"), right.range),
+  ];
+
+  // Sony's stickModuleHistory1/2 records; slots that were never written have no serial
+  for (let slot = 1; slot <= 2; slot++) {
+    const prev = edgeTelemetryModule(view, 1 + slot);
+    if (!prev.serial) continue;
+    const name = l("Stick Module History") + " " + slot;
+    items.push(
+      usage(name, prev.serial, true),
+      usage(name + " " + l("Round Trips (X / Y)"), prev.roundTrips),
+      usage(name + " " + l("Range (X / Y)"), prev.range),
+      usage(name + " " + l("Presses (Stick / Fn)"), prev.stickPresses + " / " + prev.fnPresses),
+    );
+  }
+
+  ['↑', '↓', '←', '→', '△', '✕', '□', '○', 'L1'].forEach((name, i) => items.push(press(name, counter(i))));
+  stops.forEach((stop, i) => items.push(press(`L2 (${stop})`, counter(9 + i))));
+  items.push(press('R1', counter(12)));
+  stops.forEach((stop, i) => items.push(press(`R2 (${stop})`, counter(13 + i))));
+  items.push(
+    press(l("TP Touches"), counter(16)),
+    press(l("TP Clicks"), counter(17)),
+    press('Options', counter(18)),
+    press('Create', counter(19)),
+    press('PS', counter(20)),
+    press('Mute', counter(21)),
+    press('LB', counter(22)),
+    press('RB', counter(23)),
+    press('L3', left.stickPresses),
+    press('R3', right.stickPresses),
+    press('Fn L', left.fnPresses),
+    press('Fn R', right.fnPresses),
+  );
+  return items;
+}
+
 // DS5 Adaptive Trigger Effect Modes
 const DS5_TRIGGER_EFFECT_MODE = {
   OFF: 0x00,           // No effect
@@ -214,18 +416,29 @@ function ds5_color(serialNumber) {
     '13': 'HyperPop Techno Red',
     '14': 'HyperPop Remix Green',
     '15': 'HyperPop Rhythm Blue',
+
     '30': '30th Anniversary',
+
     'Z1': 'God of War Ragnarok',
     'Z2': 'Spider-Man 2',
     'Z3': 'Astro Bot',
     'Z4': 'Fortnite',
+    'Z5': 'Monster Hunter Wilds Limited Edition',
     'Z6': 'The Last of Us',
+    'Z7': 'Ghost of Yōtei Gold Limited Edition',
+    'Z8': 'Ghost of Yōtei Black Limited Edition',
+
     'ZA': 'God of War 20th Anniversary',
     'ZB': 'Icon Blue Limited Edition',
-    'ZC': 'Ghost of Yōtei Limited Edition',
+    'ZC': 'Astro Bot Joyful Limited Edition',
     'ZD': 'Marathon Limited Edition',
     'ZE': 'Genshin Impact Limited Edition',
     'ZF': '007 First Light Limited Edition',
+    'ZH': 'Grand Theft Auto VI Black Limited Edition',
+    'ZI': 'Grand Theft Auto VI White Limited Edition',
+    'ZJ': 'Marvel’s Wolverine Battle Yellow Limited Edition',
+    'ZK': 'Marvel’s Wolverine Adamantium Limited Edition',
+    'ZM': 'Gran Turismo Limited Edition',
   };
 
   const colorCode = serialNumber.slice(4, 6);
@@ -311,15 +524,16 @@ class DS5Controller extends BaseController {
       const fwversion2 = view.getUint32(52, true);
       const fwversion3 = view.getUint32(56, true);
 
-      const touchpad_id = await this.getSystemInfo(5, 2, 8, false);
-      const touchpad_fw = await this.getSystemInfo(5, 4, 8, false);
+      const touchpad_id = await this.testCommand(5, 2, 8);
+      const touchpad_fw = await this.testCommand(5, 4, 8);
       const serial_number = await this.getSystemInfo(1, 19, 17);
+      const report22 = await this.getReport22();
       const color = ds5_color(serial_number);
       const infoItems = [
         { key: l("Serial Number"), value: serial_number, cat: "hw", copyable: true },
         { key: l("MCU Unique ID"), value: await this.getSystemInfo(1, 9, 9, false), cat: "hw", isExtra: true, copyable: true },
         { key: l("PCBA ID"), value: reverse_str(await this.getSystemInfo(1, 17, 14)), cat: "hw", isExtra: true },
-        { key: l("Battery Barcode"), value: await this.getSystemInfo(1, 24, 23), cat: "hw", isExtra: true, copyable: true },
+        { key: l("Barcode"), value: await this.getSystemInfo(1, 24, 23), cat: "battery", isExtra: true, copyable: true },
         { key: l("VCM Left Barcode"), value: await this.getSystemInfo(1, 26, 16), cat: "hw", isExtra: true, copyable: true },
         { key: l("VCM Right Barcode"), value: await this.getSystemInfo(1, 28, 16), cat: "hw", isExtra: true, copyable: true },
 
@@ -338,10 +552,6 @@ class DS5Controller extends BaseController {
         { key: l("Venom FW Version"), value: "0x" + dec2hex32(fwversion2), cat: "fw", isExtra: true },
         { key: l("Spider FW Version"), value: "0x" + dec2hex32(fwversion3), cat: "fw", isExtra: true },
 
-        // Many controllers (any board, incl. BDM-010 on 2024 firmware) and clones
-        // don't answer the touchpad query
-        ...(touchpad_id !== l("error") ? [{ key: l("Touchpad ID"), value: touchpad_id, cat: "hw", isExtra: true, copyable: true }] : []),
-        ...(touchpad_fw !== l("error") ? [{ key: l("Touchpad FW Version"), value: touchpad_fw, cat: "fw", isExtra: true }] : []),
       ];
 
       const old_controller = build_date.search(/ 2020| 2021/);
@@ -362,6 +572,28 @@ class DS5Controller extends BaseController {
       const bd_addr = await this.getBdAddr();
       infoItems.push({ key: l("Bluetooth Address"), value: bd_addr, cat: "hw", isExtra: true });
 
+      const host_addr = await this.getPairedHostAddr();
+      if (host_addr)
+        infoItems.push({ key: l("Paired Host Address"), value: host_addr, cat: "hw", isExtra: true });
+
+      infoItems.push(...await this.getLiveInfo());
+
+      if (report22?.bt_patch)
+        infoItems.push({ key: l("BT Patch Version"), value: "0x" + dec2hex32(report22.bt_patch), cat: "fw", isExtra: true });
+
+      // Many controllers (any board, incl. BDM-010 on 2024 firmware) and clones don't answer
+      // the touchpad test commands, so report 0x22 is read as a second source
+      infoItems.push(...this.touchpadInfoItems(
+        decodeTouchpad(touchpad_id && new Uint8Array(touchpad_id), touchpad_fw && new Uint8Array(touchpad_fw)),
+        report22?.touchpad,
+      ));
+
+      // Clones may ignore the test command and hang the transfer, so never poll them
+      const telemetry_min = is_edge ? DS5_EDGE_TELEMETRY_MIN_UPDATE_VERSION : DS5_TELEMETRY_MIN_UPDATE_VERSION;
+      this.telemetryDecoder = null;
+      if (!clone_reason && updversion >= telemetry_min)
+        this.telemetryDecoder = is_edge ? edgeTelemetryToInfoItems : telemetryToInfoItems;
+
       const pending_reboot = (nv?.status === 'pending_reboot');
 
       return { ok: true, infoItems, nv, disable_bits, pending_reboot };
@@ -369,6 +601,55 @@ class DS5Controller extends BaseController {
       la("ds5_info_error", {"r": error})
       return { ok: false, error, disable_bits: 1 };
     }
+  }
+
+  /** Merge the two touchpad sources, showing both values where they disagree */
+  touchpadInfoItems(commands, report) {
+    console.log("Touchpad info", { testCommands: commands, report22: report ?? null });
+    const fields = [["id", l("ID")], ["version", l("FW Version")], ["value", l("Unknown Value")]];
+    return fields.flatMap(([field, key]) => {
+      const first = commands[field];
+      const second = report?.[field] ?? null;
+      const item = { key, value: first ?? second, cat: "touchpad", isExtra: true, copyable: field === "id" };
+      if (item.value === null) return [];
+      if (first !== null && second !== null && first !== second)
+        return [{ ...item, value: `${first} ≠ ${second}`, severity: "danger", copyable: false }];
+      return [item];
+    });
+  }
+
+  async getStatistics() {
+    if (!this.telemetryDecoder) return null;
+    const telemetry = await this.readTelemetry();
+    if (!telemetry) return null;
+    const items = this.telemetryDecoder(telemetry);
+
+    return items;
+  }
+
+  async getLiveInfo() {
+    const items = [];
+    const live = (id, key, value) => items.push({ id, key, value, cat: "battery", isExtra: true });
+
+    const millivolts = await this.getBatteryVoltage();
+    if (millivolts !== null)
+      live("battery-voltage", l("Voltage"), (millivolts / 1000).toFixed(2) + " V");
+
+    const temperature = await this.getTemperatureRaw();
+    if (temperature !== null)
+      live("temperature", l("Temperature (estimated)"), formatTemperature(temperature));
+
+    return items;
+  }
+
+  /**
+   * Run a 0x80/0x81 exchange without other exchanges interleaving: the live
+   * info polling would otherwise steal the answers of concurrent requests.
+   */
+  withTestChannel(exchange) {
+    const result = (this.testChannel ?? Promise.resolve()).then(exchange);
+    this.testChannel = result.catch(() => {});
+    return result;
   }
 
   async flash(progressCallback = null) {
@@ -415,21 +696,131 @@ class DS5Controller extends BaseController {
   }
 
   async getBdAddr() {
-    await this.sendFeatureReport(0x80, [9,2]);
-    const data = await this.receiveFeatureReport(0x81);
+    const data = await this.withTestChannel(async () => {
+      await this.sendFeatureReport(0x80, [9,2]);
+      return await this.receiveFeatureReport(0x81);
+    });
     return format_mac_from_view(data, 4);
   }
 
-  async getSystemInfo(base, num, length, decode = true) {
-    await this.sendFeatureReport(128, [base,num])
-    const pcba_id = await this.receiveFeatureReport(129);
-    if(pcba_id.getUint8(1) != base || pcba_id.getUint8(2) != num || pcba_id.getUint8(3) != 2) {
-      return l("error");
-    }
-    if(decode)
-      return new TextDecoder().decode(pcba_id.buffer.slice(4, 4+length));
+  /**
+   * Run a factory test command: SET 0x80 [device, action], then poll 0x81 until it echoes
+   * [device, action, 2 (complete)]. Returns the payload, or null when the firmware ignores the
+   * command (unsupported commands never get an answer, 0x81 just stays zeroed).
+   */
+  async testCommand(device, action, length) {
+    return this.withTestChannel(() => this._testCommand(device, action, length));
+  }
 
-    return buf2hex(pcba_id.buffer.slice(4, 4+length));
+  async _testCommand(device, action, length) {
+    await this.sendFeatureReport(0x80, [device, action]);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const view = await this.receiveFeatureReport(0x81);
+      if (view.getUint8(1) === device && view.getUint8(2) === action && view.getUint8(3) === 2)
+        return view.buffer.slice(4, 4 + length);
+      await sleep(10);
+    }
+    return null;
+  }
+
+  async getSystemInfo(base, num, length, decode = true) {
+    const data = await this.testCommand(base, num, length);
+    if (!data)
+      return l("error");
+    return decode ? new TextDecoder().decode(data) : buf2hex(data);
+  }
+
+  /**
+   * Battery voltage in mV, or null. Test command (2,6) is named BATTERY_VOLTAGE in the test command
+   * table of daidr's dualsense-tester; word 0 of command (4,3) reads back the same value.
+   */
+  async getBatteryVoltage() {
+    try {
+      const data = await this.testCommand(2, 6, 2);
+      const mv = data ? new DataView(data).getUint16(0, true) : 0;
+      return mv ? mv : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  /** Word 1 of test command (4,3), whose word 0 mirrors the battery voltage; likely the battery thermistor, or null. */
+  async getTemperatureRaw() {
+    try {
+      const data = await this.testCommand(4, 3, 4);
+      const raw = data ? new DataView(data).getUint16(2, true) : 0;
+      return (raw === 0 || raw === 0xFFFF) ? null : raw;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  /**
+   * Feature report 0x22, or null. Bytes 31-34 are the BT patch version as named by daidr's
+   * dualsense-tester. Bytes 35-42 and 45-52 match the touchpad FW version and ID.
+   */
+  async getReport22() {
+    try {
+      const view = await this.receiveFeatureReport(0x22);
+      if (view.getUint8(0) !== 0x22 || view.byteLength < 53)
+        return null;
+      const bytes = new Uint8Array(view.buffer);
+      return {
+        bt_patch: view.getUint32(31, true),
+        touchpad: decodeTouchpad(bytes.slice(45, 53), bytes.slice(35, 43)),
+      };
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  /**
+   * Feature report 0x09 bytes 10-15: address of the host the controller is paired with, or null.
+   * Same layout as the DualShock 4's report 0x12; checked against a known host on real hardware.
+   */
+  async getPairedHostAddr() {
+    try {
+      const view = await this.receiveFeatureReport(0x09);
+      if (view.getUint8(0) !== 0x09 || view.byteLength < 16)
+        return null;
+      const addr = format_mac_from_view(view, 10);
+      return addr === "00:00:00:00:00:00" ? null : addr;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  /**
+   * Read the usage counter block (test device 0x70, action 1), the same block Sony's
+   * PlayStation Accessories app reads as telemetry (libFWupdater.dll). The controller answers with six 56-byte
+   * pages (status 3 = more pages follow, 2 = last page). Returns a DataView over the block, or null.
+   */
+  async readTelemetry() {
+    return this.withTestChannel(() => this._readTelemetry());
+  }
+
+  async _readTelemetry() {
+    try {
+      await this.sendFeatureReport(0x80, [0x70, 1]);
+      const block = new Uint8Array(DS5_TELEMETRY_PAGES * 56);
+      let page = 0;
+      for (let attempt = 0; attempt < DS5_TELEMETRY_PAGES * 4 && page < DS5_TELEMETRY_PAGES; attempt++) {
+        const view = await this.receiveFeatureReport(0x81);
+        const status = view.getUint8(3);
+        if (view.getUint8(1) === 0x70 && view.getUint8(2) === 1 && (status === 2 || status === 3)) {
+          block.set(new Uint8Array(view.buffer.slice(4, 60)), page * 56);
+          page++;
+          if (status === 2)
+            break;
+        } else {
+          await sleep(10);
+        }
+      }
+      // Byte 0 is a status byte; the counters start right after it
+      return page === DS5_TELEMETRY_PAGES ? new DataView(block.buffer, 1) : null;
+    } catch (_e) {
+      return null;
+    }
   }
 
   async calibrateSticksBegin() {
@@ -537,8 +928,10 @@ class DS5Controller extends BaseController {
 
   async queryNvStatus() {
     try {
-      await this.sendFeatureReport(0x80, [3,3]);
-      const data = await this.receiveFeatureReport(0x81);
+      const data = await this.withTestChannel(async () => {
+        await this.sendFeatureReport(0x80, [3,3]);
+        return await this.receiveFeatureReport(0x81);
+      });
       const ret = data.getUint32(1, false);
       if (ret === 0x15010100) {
         return { device: 'ds5', status: 'pending_reboot', locked: null, code: 4, raw: ret };

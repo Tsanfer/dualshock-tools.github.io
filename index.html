@@ -140,6 +140,11 @@
           </button>
         </li>
         <li class="nav-item" role="presentation">
+          <button class="nav-link" id="stats-tab" data-bs-toggle="tab" data-bs-target="#stats-content" type="button" role="tab" aria-controls="stats-content" aria-selected="false" style="display: none;">
+            <i class="fas fa-chart-line"></i>&nbsp;&nbsp;<span class="ds-i18n">Stats</span>
+          </button>
+        </li>
+        <li class="nav-item" role="presentation">
           <button class="nav-link" id="debug-tab" data-bs-toggle="tab" data-bs-target="#debug-content" type="button" role="tab" aria-controls="debug-content" aria-selected="false">
             <i class="fas fa-bug"></i>&nbsp;&nbsp;<span class="ds-i18n">Debug</span>
           </button>
@@ -327,6 +332,53 @@
                   </div>
                 </div>
               </div>
+              <div class="col-lg-12 col-xl-6 py-3" id="info-card-battery" style="display: none;">
+                <div class="card">
+                  <h5 class="card-header"><i class="fas fa-battery-half"></i>&nbsp;&nbsp;<span class="ds-i18n">Battery</span></h5>
+                  <div class="card-body">
+                    <dl class="row" id="fwinfoextra-battery"></dl>
+                  </div>
+                </div>
+              </div>
+              <div class="col-lg-12 col-xl-6 py-3" id="info-card-touchpad" style="display: none;">
+                <div class="card">
+                  <h5 class="card-header"><i class="fas fa-hand-pointer"></i>&nbsp;&nbsp;<span class="ds-i18n">Touchpad</span></h5>
+                  <div class="card-body">
+                    <dl class="row" id="fwinfoextra-touchpad"></dl>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-pane" id="stats-content" role="tabpanel" aria-labelledby="stats-tab">
+          <div class="container-fluid py-4">
+            <div class="row">
+              <div class="col-lg-12 col-xl-6 py-3" id="stats-card-usage" style="display: none;">
+                <div class="card">
+                  <h5 class="card-header"><i class="fas fa-chart-line"></i>&nbsp;&nbsp;<span class="ds-i18n">Usage Statistics</span></h5>
+                  <div class="card-body">
+                    <dl class="row" id="stats-usage"></dl>
+                  </div>
+                </div>
+              </div>
+              <div class="col-lg-12 col-xl-6 py-3" id="stats-card-presses" style="display: none;">
+                <div class="card">
+                  <h5 class="card-header"><i class="fas fa-gamepad"></i>&nbsp;&nbsp;<span class="ds-i18n">Button &amp; Touchpad Presses</span></h5>
+                  <div class="card-body">
+                    <dl class="row" id="stats-presses"></dl>
+                  </div>
+                </div>
+              </div>
+              <div class="col-lg-12 col-xl-6 py-3" id="stats-card-errors" style="display: none;">
+                <div class="card">
+                  <h5 class="card-header"><i class="fas fa-triangle-exclamation"></i>&nbsp;&nbsp;<span class="ds-i18n">Diagnostics</span></h5>
+                  <div class="card-body">
+                    <dl class="row" id="stats-errors"></dl>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -409,7 +461,7 @@
   <footer class="fixed-bottom bg-body-tertiary border-top">
     <div class="container">
       <div class="d-flex flex-column flex-sm-row justify-content-between py-3" id="footbody">
-        <p class="mb-0"><a target="_blank" href="https://github.com/dualshock-tools/dualshock-tools.github.io/commits/main/"><span class="ds-i18n">Version</span> 2.35</a> (2026-10-18) - <a href="#" class="ds-i18n" onclick="show_donate_modal();">Support this project</a>&nbsp;<span id="authorMsg"></span></p>
+        <p class="mb-0"><a target="_blank" href="https://github.com/dualshock-tools/dualshock-tools.github.io/commits/main/"><span class="ds-i18n">Version</span> 2.37</a> (2026-12-12) - <a href="#" class="ds-i18n" onclick="show_donate_modal();">Support this project</a>&nbsp;<span id="authorMsg"></span></p>
 
         <ul class="list-unstyled d-flex mb-0">
           <li class="ms-3"><a class="text-body" href="mailto:ds4@the.al" target="_blank"><i class="fa-solid fa-envelope fs-4"></i></a></li>
